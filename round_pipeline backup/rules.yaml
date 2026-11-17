@@ -1,0 +1,19 @@
+log_target: true      
+imp_threshold: null       # instead calibrate against shuffled activity
+conf_threshold: 0.60
+cov_threshold: 0.60
+
+exploit_frac: 0.50      
+explore_frac: 0.00
+adaptive_exploit: false
+
+kmer_k: 10                # 9 cannot pack 48 all-CGTT blocks
+max_identity: null        # off: the k-mer rule always rejects first
+orthogonal_to_past: true
+past_activity_min: 50 
+pscaf_path: null         
+
+pinned_by_design:      
+  - base_plus2
+
+n_per_core: 100

@@ -13,7 +13,7 @@ from __future__ import annotations
 import random
 
 from .features import revcomp
-from .factors import FIX, SWEEP, RANDOMIZE
+from .factors import FIX, SWEEP, RANDOMIZE, PINNED
 from . import scaffold_pipeline as sp
 
 IUPAC = {"A": "A", "C": "C", "G": "G", "T": "T", "N": "ACGT", "S": "CG",
@@ -23,7 +23,6 @@ IUPAC = {"A": "A", "C": "C", "G": "G", "T": "T", "N": "ACGT", "S": "CG",
 ROUND1_PATTERNS = ["NSSVTTCGT", "NSSTVTCGT", "NSSVTCGT", "NSSTTCGT", "NSSTCGT"]
 ROUND_PATTERNS = ["NSSWCGT", "NSSNWCGT", "NSSNNWCGT", "NSSNNNWCGT", "NSSNNNNWCGT"]
 
-
 def expand_pattern(pattern: str) -> list[str]:
     out = [""]
     for ch in pattern:
@@ -32,18 +31,25 @@ def expand_pattern(pattern: str) -> list[str]:
 
 
 def sweep_plan(rows, levels_per_factor: int = 4) -> dict:
-    """{factor: 'sweep'|'fix'|'randomize'} plus the fixed values to hold."""
-    plan = {"sweep": [], "fix": {}, "randomize": []}
+    """{factor: 'sweep'|'fix'|'randomize'|'fix_multi'} plus the fixed values to hold.
+    `fix_multi` is for a factor frozen to MORE THAN ONE level. it's really a
+    small sweep, so it is handed to the DOE slice to balance over, carrying its
+    q75 weights. A factor frozen to a single level is not."""
+    plan = {"sweep": [], "fix": {}, "randomize": [], "fix_multi": {}}
     for r in rows:
         if r.decision == SWEEP:
             plan["sweep"].append(r.factor)
         elif r.decision == FIX:
             plan["fix"][r.factor] = r.best_value
+            bv = r.best_value
+            if isinstance(bv, dict) and len(bv.get("levels", ())) > 1:
+                plan["fix_multi"][r.factor] = bv["weights"]
+        elif r.decision == PINNED and r.best_value is not None:
+            plan["fix"][r.factor] = r.best_value
         else:
             plan["randomize"].append(r.factor)
     plan["levels_per_factor"] = levels_per_factor
     return plan
-
 
 def generate(cores, n_per_core=20, seed=0, cfg=None, pscaf=None):
     """Generate candidate 42-mers using scaffold_pipeline.build_block."""
@@ -71,12 +77,7 @@ def generate(cores, n_per_core=20, seed=0, cfg=None, pscaf=None):
 
 
 def enforce_fixed(candidates, fixed: dict):
-    """Keep only candidates whose FIX factors already sit at their best value.
-
-    Filtering after candidate generation is the cheap way and is fine
-    while the fixed set is small; if most candidates get thrown away, push the
-    constraint into the generator instead.
-    """
+    """Keep only candidates whose FIX factors sit at an allowed value."""
     if not fixed:
         return candidates
     from .features import FACTORS
@@ -88,9 +89,16 @@ def enforce_fixed(candidates, fixed: dict):
             if want is None or f not in FACTORS:
                 continue
             val = FACTORS[f][1](s)
-            if isinstance(want, tuple):
+            if isinstance(want, dict):
+                allowed = {str(x) for x in want.get("levels", ())}
+                if allowed and str(val) not in allowed:
+                    ok = False
+                    break
+            elif (isinstance(want, (tuple, list)) and len(want) == 2
+                  and want[0] in (">=", "<=")):
                 op, thresh = want
-                if (op == ">=" and float(val) < thresh) or (op == "<=" and float(val) > thresh):
+                if (op == ">=" and float(val) < thresh) or \
+                   (op == "<=" and float(val) > thresh):
                     ok = False
                     break
             elif str(val) != str(want):

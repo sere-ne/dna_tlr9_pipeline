@@ -44,7 +44,8 @@ def cpg_positions(s: str) -> list[int]:
 try:
     import RNA
     RNA.params_load_DNA_Mathews2004()
-    _HAVE_VIENNA = True
+    # _HAVE_VIENNA = True
+    _HAVE_VIENNA = False
 except ImportError:
     _HAVE_VIENNA = False
     print("Warning: Fallback in [features]. ViennaRNA unavailable; using scaffold_pipeline approximation")
@@ -121,19 +122,19 @@ NUMVEC_COLS = {
 }
 
 FACTORS = OrderedDict([
-    # the CpG itself
-    ("cpg_pos",      ("num", lambda s: cpg_positions(s)[0] if cpg_positions(s) else -1)),
+    # the CpG 
+    # ("cpg_pos",      ("cat", lambda s: cpg_positions(s)[0] if cpg_positions(s) else -1)), # removed for round 3
     ("base_minus2",  ("cat", lambda s: s[cpg_positions(s)[0] - 2] if cpg_positions(s) and cpg_positions(s)[0] >= 2 else "NA")),
     ("base_minus1",  ("cat", lambda s: s[cpg_positions(s)[0] - 1] if cpg_positions(s) and cpg_positions(s)[0] >= 1 else "NA")),
     ("base_plus2",   ("cat", lambda s: s[cpg_positions(s)[0] + 2] if cpg_positions(s) and cpg_positions(s)[0] + 2 < len(s) else "NA")),
     ("base_plus3",   ("cat", lambda s: s[cpg_positions(s)[0] + 3] if cpg_positions(s) and cpg_positions(s)[0] + 3 < len(s) else "NA")),
     ("base_plus4",   ("cat", lambda s: s[cpg_positions(s)[0] + 4] if cpg_positions(s) and cpg_positions(s)[0] + 4 < len(s) else "NA")),
-    # ("base_plus3_4", ("cat", lambda s: s[cpg_positions(s)[0] + 3 : cpg_positions(s)[0] + 5] if cpg_positions(s) and cpg_positions(s)[0] + 4 < len(s) else "NA")),
+    ("base_plus5",   ("cat", lambda s: s[cpg_positions(s)[0] + 5] if cpg_positions(s) and cpg_positions(s)[0] + 5 < len(s) else "NA")),
 
     # 5' end composition (the "xCx" question)
-    ("end5_b1",      ("cat", lambda s: s[0])),
-    ("end5_b2",      ("cat", lambda s: s[1])),
-    ("end5_b3",      ("cat", lambda s: s[2])),
+    ("end5_base1",      ("cat", lambda s: s[0])),
+    ("end5_base2",      ("cat", lambda s: s[1])),
+    ("end5_base3",      ("cat", lambda s: s[2])),
 
     # whole-sequence composition
     ("gc_total",     ("num", lambda s: sum(c in "GC" for c in s) / len(s))),
@@ -144,10 +145,10 @@ FACTORS = OrderedDict([
     # ("kmer1",        ("numvec", kmer1_counts)),
     # ("kmer2",        ("numvec", kmer2_counts)),
     # ("kmer3",        ("numvec", kmer3_counts)),
-    ("tail_kmer2",   ("numvec", tail_kmer2_counts)),
+    # ("tail_kmer2",   ("numvec", tail_kmer2_counts)),
 
     # secondary structure
-    ("self_struct",  ("num", self_structure_score)),
+    # ("self_struct",  ("num", self_structure_score)),
 ])
 
 

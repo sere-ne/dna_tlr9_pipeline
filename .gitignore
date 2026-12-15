@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+round_pipeline/rounds/*.csv
+!round_pipeline/rounds/example_round1.csv

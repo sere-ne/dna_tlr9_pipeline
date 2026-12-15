@@ -19,6 +19,7 @@ import argparse
 import glob
 import json
 import os
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -43,11 +44,9 @@ PSCAF_ZHANG = (
     "CAACCCTATCTCGGGCTATTCTTTTGATTTATAAGGGATTTTGCCGATTTCGGGGTACC"
 )
 DEFAULT_RULES = {
-    # how many levels each factor COULD take given the CURRENT designer, not in
-    # free sequence space
+    # how many levels each factor could take given the CURRENT designer
     "expected_levels": {"base_minus2": 4, "base_minus1": 2, "base_plus2": 1,
-                        "base_plus3": 4, "end5_b1": 4, "end5_b2": 4, "end5_b3": 4,
-                        "cpg_pos": 5},
+                        "base_plus3": 4, "base_plus4": 4, "end5_base1": 4, "end5_base2": 2, "end5_base3": 2, "cpg_pos": 3},
     "frozen_by_hand": [],
     "always_sweep": [],
     "pinned_by_design": ["base_plus2"],
@@ -64,6 +63,7 @@ DEFAULT_RULES = {
     "cov_threshold": 0.60,
     "patterns": ROUND_PATTERNS,
     "n_per_core": 20,
+    "min_dg": -8.5,
     # whether round n+1 must also be orthogonal to everything already ordered.
     # Orthogonality to earlier rounds applies only to the sequences that could
     # end up in the final 48 -- the active ones. 
@@ -74,6 +74,7 @@ DEFAULT_RULES = {
     "max_identity": None,
     # path to a FASTA/plain-text file holding pScaf.
     "pscaf_path": None,
+    "balance_factors": ["cpg_pos"]
 }
 
 
@@ -93,7 +94,7 @@ def load_rounds(patterns):
     for p in patterns:
         for path in sorted(glob.glob(p)):
             df = pd.read_csv(path).dropna(subset=["sequence", "activity"])
-            df["source"] = os.path.basename(path)
+            df["source"] = str(Path(path).resolve())
             frames.append(df)
     if not frames:
         raise SystemExit(f"no data matched {patterns}")
@@ -118,7 +119,7 @@ def main():
     rules = dict(DEFAULT_RULES)
     if args.rules and os.path.exists(args.rules):
         rules.update(yaml.safe_load(open(args.rules)) or {})
-    os.makedirs(args.out, exist_ok=True)
+    os.makedirs(args.out, exist_ok=False)
 
     df = load_rounds(args.data)
     seqs, y = df["sequence"].tolist(), df["activity"].to_numpy(float)
@@ -161,7 +162,8 @@ def main():
             conf_threshold=rules["conf_threshold"], cov_threshold=rules["cov_threshold"],
             n_boot=rules["n_boot"], frozen_by_hand=rules["frozen_by_hand"],
             always_sweep=rules["always_sweep"],
-            pinned_by_design=rules["pinned_by_design"])
+            pinned_by_design=rules["pinned_by_design"],
+            keep_all_levels=rules.get("keep_all_levels", ()))
         plan = sweep_plan(rows)
 
     print("\n" + format_report(rows))
@@ -178,31 +180,47 @@ def main():
         return
     
     reference = load_pscaf(rules["pscaf_path"])
-    sp_cfg = sp.Config()
+    cands_ckpt = os.path.join(args.out, "candidates_ckpt.json")
+    loaded_cands = None
+    if args.resume and os.path.exists(cands_ckpt):
+        with open(cands_ckpt) as f:
+            saved = json.load(f)
+        if saved.get("fix") == plan["fix"]:
+            loaded_cands = saved["cands"]
+            print(f"\nLoaded {len(loaded_cands)} candidates from {cands_ckpt}")
 
-    raw_cores = sorted({c for p in rules["patterns"] for c in expand_pattern(p)})
-    cores = [
-        m for m in raw_cores
-        if sp.count_cg(m) == 1                                                # C1
-        and sp.max_run(m, "ATC") <= sp_cfg.max_atc_run                        # C2
-        and sp.max_run(m, "G") <= sp_cfg.max_g_run                            # C3
-        and sp.longest_complementary_stretch(m, m) <= sp_cfg.max_comp_stretch # C4
-    ]
-    print(f"\n{len(cores)}/{len(raw_cores)} cores passed Pass A from {len(rules['patterns'])} patterns")
-
-    cands = generate(cores, n_per_core=rules["n_per_core"], seed=args.seed, pscaf=reference[0])
-    print(f"{len(cands)} candidates generated")
-    if plan["fix"]:
-        cands = enforce_fixed(cands, plan["fix"])
-        print(f"{len(cands)} hold the fixed factors at their best value {plan['fix']}")
+    if loaded_cands is not None:
+        cands = loaded_cands
+    else:
+        sp_cfg = sp.Config()
+        raw_cores = sorted({c for p in rules["patterns"] for c in expand_pattern(p)})
+        cores = [
+            m for m in raw_cores
+            if sp.count_cg(m) == 1                                                # C1
+            and sp.max_run(m, "ATC") <= sp_cfg.max_atc_run                        # C2
+            and sp.max_run(m, "G") <= sp_cfg.max_g_run                            # C3
+            and sp.longest_complementary_stretch(m, m) <= sp_cfg.max_comp_stretch # C4
+        ]
+        print(f"\n{len(cores)}/{len(raw_cores)} cores passed Pass A from {len(rules['patterns'])} patterns")
+        cands = generate(cores, n_per_core=rules["n_per_core"], seed=args.seed, pscaf=reference[0])
+        print(f"{len(cands)} candidates generated")
+        if plan["fix"]:
+            cands = enforce_fixed(cands, plan["fix"])
+            print(f"{len(cands)} hold the fixed factors at their best value {plan['fix']}")
+        with open(cands_ckpt, "w") as f:
+            json.dump({"fix": plan["fix"], "cands": cands}, f)
 
     weights = {k: max(0.0, v["spearman"]) ** 2 for k, v in cv["per_model"].items()}
     ens = Ensemble(log_target=rules["log_target"], seed=args.seed, weights=weights).fit(X, y)
     ef = exploit_fraction(sp_) if rules["adaptive_exploit"] else rules["exploit_frac"]
     if rules["orthogonal_to_past"]:
         cut = rules["past_activity_min"]
-        keepers = [s for s, a in zip(seqs, y) if a >= cut]
-        print(f"orthogonal to {len(keepers)} past sequences (activity >= {cut:.1f})")
+        kp = rules.get("keeper_data") or args.data
+        kdf = load_rounds(kp)
+        keepers = sorted({s for s, a in zip(kdf["sequence"], kdf["activity"])
+                          if a >= cut})
+        print(f"orthogonal to {len(keepers)} past sequences "
+              f"(activity >= {cut:.1f}, from {kp})")
     else:
         keepers = []
     xf = rules["explore_frac"]
@@ -220,13 +238,16 @@ def main():
                                    max_identity=rules["max_identity"],
                                    existing=keepers,
                                    reference=reference)
-    if not plan["sweep"]:
-        print("Warning: No factors to sweep; using randomize factors for DOE slice")
-    doe_factors = plan["sweep"] or plan["randomize"]
+    balance = [f for f in rules.get("balance_factors", []) if f in plan["randomize"]]
+    doe_factors = plan["sweep"] + list(plan.get("fix_multi", {})) + plan["randomize"]
+    if not doe_factors:
+        print("Warning: No factors to sweep; using randomize factors")
+        doe_factors = plan["randomize"]
     batch = select_batch(cands, ens, doe_factors, batch_size=args.n,
                          exploit_frac=ef, explore_frac=xf, seed=args.seed,
                          guard=guard, doe_guard=doe_guard,
-                         pscaf=reference[0], schema=colnames)
+                         pscaf=None, schema=colnames, balance=balance,
+                         min_dg=rules["min_dg"], bucket_weights=plan.get("fix_multi"), out_dir=args.out)
     if len(batch) < args.n:
         print(f"WARNING: only {len(batch)} of {args.n} slots filled -- the "
               f"orthogonality rule is binding. Generate more candidates, relax "
@@ -244,6 +265,7 @@ def main():
                           "max_identity": rules["max_identity"],
                           "vs_past_rounds": rules["orthogonal_to_past"],
                           "vs_pscaf": bool(reference)},
+        "min_dg": rules["min_dg"],
         "factors": [r.as_dict() for r in rows],
         "plan": plan,
         "doe_factors": doe_factors,

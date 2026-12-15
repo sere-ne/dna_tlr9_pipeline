@@ -126,7 +126,13 @@ def null_importance_threshold(X, y, factor_of_col, n_shuffles=20, pct=95,
                                            n_splits=5, fast=False)
         if imp:
             null_max.append(max(imp.values()))
-    return float(np.percentile(null_max, pct)) if null_max else 0.0
+    if not null_max:
+        return 0.0
+    a = np.sort(null_max)
+    thr = float(np.percentile(a, pct))
+    print(f"null importance: {len(a)} shuffles, min={a[0]:.3f} "
+          f"median={np.median(a):.3f} max={a[-1]:.3f}  ->  p{pct} threshold={thr:.4f}")
+    return thr
 
 
 def coverage(raw_values: dict, expected_levels: dict | None = None, n_bins=5):
@@ -160,33 +166,61 @@ def coverage(raw_values: dict, expected_levels: dict | None = None, n_bins=5):
     return out
 
 
-def best_value(raw_values, y, factor, min_cell=3):
-    """Best level or direction for a factor.
+def best_value(raw_values, y, factor, min_cell=8, rel=0.75):
+    """Best value(s) for a factor, scored on the 75th percentile.
 
-    For categoricals (or numerics with <= 8 unique values), returns the level
-    with the highest median activity (requiring at least `min_cell` samples).
-    For continuous numerics (> 8 unique values), returns `(">=", q75)` or
-    `("<=", q25)` based on the sign of Spearman correlation with activity.
+    A level is kept when its q75 is at least `rel` x the leading level's q75 (e.g. 75%).
+    `weights` are proportional to q75. 
     """
     vals, y = list(raw_values[factor]), np.asarray(y, float)
     if vals and isinstance(vals[0], (list, tuple, np.ndarray)):
         return None
     uniq = sorted(set(vals), key=str)
-    if len(uniq) <= 1:
-        return uniq[0] if uniq else None
-    if len(uniq) > 8 and all(isinstance(v, (int, float)) for v in vals):
-        r = spearmanr(np.asarray(vals, float), y).statistic
-        return (">=", float(np.quantile(vals, 0.75))) if r > 0 else ("<=", float(np.quantile(vals, 0.25)))
-    meds = {u: float(np.median(y[[i for i, v in enumerate(vals) if v == u]]))
-            for u in uniq if vals.count(u) >= min_cell}
-    return max(meds, key=meds.get) if meds else None
+    if not uniq:
+        return None
+    if len(uniq) == 1:
+        return {"levels": [uniq[0]], "weights": {str(uniq[0]): 1.0}, "q75": {}}
 
+    # continuous
+    if len(uniq) > 8 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                             for v in vals):
+        r = spearmanr(np.asarray(vals, float), y).statistic
+        return ((">=", float(np.quantile(vals, 0.75))) if r > 0
+                else ("<=", float(np.quantile(vals, 0.25))))
+
+    q75 = {}
+    for u in uniq:
+        idx = [i for i, v in enumerate(vals) if v == u]
+        if len(idx) >= min_cell:
+            q75[u] = float(np.quantile(y[idx], 0.75))
+    if not q75:
+        return None
+
+    top = max(q75.values())
+    keep = sorted([u for u, v in q75.items() if v >= rel * top],
+                  key=lambda u: -q75[u])
+    if not keep:                                   # only reachable if top <= 0
+        keep = [max(q75, key=q75.get)]
+    tot = sum(max(q75[u], 1e-9) for u in keep)
+    return {"levels": keep,
+            "weights": {str(u): max(q75[u], 1e-9) / tot for u in keep},
+            "q75": {str(u): round(q75[u], 2) for u in keep}}
+
+
+def _pinned_value(raw_values, f):
+    """The single value a pinned factor holds in the training data."""
+    vals = {str(v) for v in raw_values.get(f, ())}
+    if len(vals) == 1:
+        return vals.pop()
+    print(f"WARNING: {f} is pinned_by_design but takes {len(vals)} values in "
+          f"the training data ({sorted(vals)}); leaving it randomized.")
+    return None
 
 def build_report(seqs, y, X, factor_of_col, raw_values,
                  expected_levels=None, log_target=True, seed=0,
                  imp_threshold=None, conf_threshold=0.60, cov_threshold=0.60,
-                 n_boot=60, frozen_by_hand=(), always_sweep=(), pinned_by_design=()):
-    """The whole factor report, with a decision per factor.
+                 n_boot=60, frozen_by_hand=(), always_sweep=(), pinned_by_design=(), keep_all_levels=()):
+    """The factor report, with a decision per factor.
 
     frozen_by_hand / always_sweep / pinned_by_design come from the rules file --
     the one place a human overrides the automatic call.
@@ -245,18 +279,33 @@ def build_report(seqs, y, X, factor_of_col, raw_values,
             factor=f, importance=round(imp[f], 4), confidence=round(conf[f], 3),
             coverage=round(c["coverage"], 3), n_levels=c["n_levels"],
             min_cell=c["min_cell"], constant=c["constant"], decision=decision,
-            best_value=best_value(raw_values, y, f) if decision == FIX else None,
+            best_value=(best_value(raw_values, y, f,
+                                rel=0.0 if f in keep_all_levels else 0.75)
+                    if decision == FIX
+                    else _pinned_value(raw_values, f) if decision == PINNED
+                    else None),
             note=note))
     return rows
 
 
+def _fmt_best(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, dict):
+        return "|".join(str(x) for x in v.get("levels", ()))
+    if isinstance(v, (tuple, list)) and len(v) == 2 and v[0] in (">=", "<="):
+        return f"{v[0]}{float(v[1]):.2f}"
+    return str(v)
+
+
 def format_report(rows) -> str:
     w = max(len(r.factor) for r in rows) + 2
+    bw = max([len(_fmt_best(r.best_value)) for r in rows] + [4]) + 2
     head = (f"{'factor':<{w}}{'imp':>8}{'conf':>7}{'cov':>7}{'lvls':>6}"
-            f"  {'decision':<10}{'best':<14}note")
+            f"  {'decision':<10}{'best':<{bw}}note")
     out = [head, "-" * (len(head) + 20)]
     for r in rows:
         out.append(f"{r.factor:<{w}}{r.importance:>8.3f}{r.confidence:>7.2f}"
                    f"{r.coverage:>7.2f}{r.n_levels:>6}  {r.decision:<10}"
-                   f"{str(r.best_value or ''):<14}{r.note}")
+                   f"{_fmt_best(r.best_value):<{bw}}{r.note}")
     return "\n".join(out)

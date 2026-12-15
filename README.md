@@ -41,11 +41,10 @@ and round3/sweep_plan.json, edit rules.yaml if needed, then rerun with --resume.
 
 ## Data
 
-Our measured activity data is not published here. The example data file included, 
-round_pipeline/rounds/example_round1.csv, is synthetic. It consists of 84 random 42 nt
-sequences that satisfy the design constraints, with randomly generated activities. It
+Our measured activity data is not published here. A synthetic example data file is included 
+(round_pipeline/rounds/example_round1.csv). It consists of 84 random 42 nt sequences 
+that satisfy the design constraints, with randomly generated activities. It
 exists so that the pipeline runs end to end. The sequences carry no real motif signal, 
 so a factor report produced from it will find nothing.
 
-To run on your own data, supply a CSV with sequence and activity columns, where
-activity is a percentage of a reference CpG oligo.
+To run on your own data, use a CSV with sequence and activity columns.
